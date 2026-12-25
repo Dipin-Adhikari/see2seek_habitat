@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import random
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Deque, Dict, Optional
 
 import numpy as np
 import torch
@@ -176,6 +177,10 @@ def main() -> int:
 
         state = trainer.init_rollout_state(vec_env)
         train_start = time.perf_counter()
+        recent_succ: Deque[float] = deque(maxlen=100)
+        recent_spl: Deque[float] = deque(maxlen=100)
+        recent_ret: Deque[float] = deque(maxlen=100)
+        recent_len: Deque[float] = deque(maxlen=100)
 
         for local_upd in range(remaining_updates):
             schedule_stats = trainer.update_schedules(vec_env, env_steps=env_steps)
@@ -183,6 +188,12 @@ def main() -> int:
             t_roll = time.perf_counter()
             rollout_stats = trainer.collect_rollout(vec_env, buffer, state)
             roll_dt = time.perf_counter() - t_roll
+
+            for ep_info in state.completed_episodes:
+                recent_succ.append(float(ep_info["success"]))
+                recent_spl.append(float(ep_info["spl"]))
+                recent_ret.append(float(ep_info["episode_return"]))
+                recent_len.append(float(ep_info["episode_steps"]))
 
             t_upd = time.perf_counter()
             progress_frac = env_steps / float(max(1, total_env_steps))
@@ -210,17 +221,22 @@ def main() -> int:
                 "progress/env_steps": float(env_steps),
                 "progress/update": float(update_num),
             }
+            if recent_succ:
+                metrics["rollout/sr100"] = float(np.mean(recent_succ))
+                metrics["rollout/spl100"] = float(np.mean(recent_spl))
+                metrics["rollout/ret100"] = float(np.mean(recent_ret))
+                metrics["rollout/len100"] = float(np.mean(recent_len))
 
             if update_num % log_every == 0 or is_last_update:
-                succ_str = f"{metrics['rollout/success']:.3f}" if "rollout/success" in metrics else "n/a"
-                spl_str = f"{metrics['rollout/spl']:.3f}" if "rollout/spl" in metrics else "n/a"
-                ret_str = f"{metrics['rollout/episode_return']:.2f}" if "rollout/episode_return" in metrics else "n/a"
-                len_str = f"{metrics['rollout/episode_steps']:.0f}" if "rollout/episode_steps" in metrics else "n/a"
+                sr_str = f"{metrics['rollout/sr100']:.3f}" if "rollout/sr100" in metrics else "n/a"
+                spl_str = f"{metrics['rollout/spl100']:.3f}" if "rollout/spl100" in metrics else "n/a"
+                ret_str = f"{metrics['rollout/ret100']:.2f}" if "rollout/ret100" in metrics else "n/a"
+                len_str = f"{metrics['rollout/len100']:.0f}" if "rollout/len100" in metrics else "n/a"
                 print(
                     f"[upd {update_num:05d}/{target_update_num:05d} | steps {env_steps:9d} | {sps:6.1f} SPS] "
                     f"pi={metrics['train/policy_loss']:.4f} vf={metrics['train/value_loss']:.4f} "
                     f"ent={metrics['train/entropy']:.3f} kl={metrics['train/approx_kl']:.4f} "
-                    f"ret={ret_str} len={len_str} succ={succ_str} spl={spl_str}"
+                    f"ret={ret_str} len={len_str} sr100={sr_str} spl100={spl_str}"
                 )
                 if wb_run is not None:
                     wb_run.log(metrics, step=env_steps)
