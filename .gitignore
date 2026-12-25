@@ -1,6 +1,6 @@
-# Datasets & checkpoints (keep on Google Drive / local drive, never commit to git)
-data/
-checkpoints/
+# Datasets & checkpoints at repo root (leading slash so see2seek/data/ stays tracked!)
+/data/
+/checkpoints/
 *.pt
 *.pth
 *.ckpt
