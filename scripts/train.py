@@ -214,11 +214,13 @@ def main() -> int:
             if update_num % log_every == 0 or is_last_update:
                 succ_str = f"{metrics['rollout/success']:.3f}" if "rollout/success" in metrics else "n/a"
                 spl_str = f"{metrics['rollout/spl']:.3f}" if "rollout/spl" in metrics else "n/a"
+                ret_str = f"{metrics['rollout/episode_return']:.2f}" if "rollout/episode_return" in metrics else "n/a"
+                len_str = f"{metrics['rollout/episode_steps']:.0f}" if "rollout/episode_steps" in metrics else "n/a"
                 print(
                     f"[upd {update_num:05d}/{target_update_num:05d} | steps {env_steps:9d} | {sps:6.1f} SPS] "
                     f"pi={metrics['train/policy_loss']:.4f} vf={metrics['train/value_loss']:.4f} "
                     f"ent={metrics['train/entropy']:.3f} kl={metrics['train/approx_kl']:.4f} "
-                    f"succ={succ_str} spl={spl_str}"
+                    f"ret={ret_str} len={len_str} succ={succ_str} spl={spl_str}"
                 )
                 if wb_run is not None:
                     wb_run.log(metrics, step=env_steps)

@@ -23,7 +23,7 @@ ppo:
   adam_eps: 1.0e-5
   max_grad_norm: 0.5
   value_loss_coef: 0.5
-  entropy_coef: 0.01
+  entropy_coef: 0.05
   use_clipped_value_loss: true
   normalize_advantage: true
   use_amp: true
