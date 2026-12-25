@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
+from datetime import datetime
 import random
 import sys
 import time
@@ -181,6 +182,10 @@ def main() -> int:
         recent_spl: Deque[float] = deque(maxlen=100)
         recent_ret: Deque[float] = deque(maxlen=100)
         recent_len: Deque[float] = deque(maxlen=100)
+        action_names = list(cfg.task.task.actions)
+        num_actions = len(action_names)
+        win_act_counts = np.zeros(num_actions, dtype=np.int64)
+        win_act_rew_sum = np.zeros(num_actions, dtype=np.float64)
 
         for local_upd in range(remaining_updates):
             schedule_stats = trainer.update_schedules(vec_env, env_steps=env_steps)
@@ -188,6 +193,16 @@ def main() -> int:
             t_roll = time.perf_counter()
             rollout_stats = trainer.collect_rollout(vec_env, buffer, state)
             roll_dt = time.perf_counter() - t_roll
+
+            # Accumulate per-action counts & rewards across the logging window
+            buf_acts_np = buffer.actions.detach().cpu().numpy().reshape(-1)
+            buf_rews_np = buffer.rewards.detach().cpu().numpy().reshape(-1)
+            for a_idx in range(num_actions):
+                mask_a = buf_acts_np == a_idx
+                cnt_a = int(mask_a.sum())
+                if cnt_a > 0:
+                    win_act_counts[a_idx] += cnt_a
+                    win_act_rew_sum[a_idx] += float(buf_rews_np[mask_a].sum())
 
             for ep_info in state.completed_episodes:
                 recent_succ.append(float(ep_info["success"]))
@@ -210,6 +225,12 @@ def main() -> int:
             sps = steps_per_update / max(roll_dt + upd_dt, 1e-6)
             is_last_update = (local_upd + 1 == remaining_updates)
 
+            eff_max_steps = int(
+                schedule_stats.get(
+                    "schedule/effective_max_steps",
+                    int(cfg.task.task.max_episode_steps),
+                )
+            )
             metrics: Dict[str, float] = {
                 **schedule_stats,
                 **rollout_stats,
@@ -228,16 +249,28 @@ def main() -> int:
                 metrics["rollout/len100"] = float(np.mean(recent_len))
 
             if update_num % log_every == 0 or is_last_update:
+                ts = datetime.now().strftime("%H:%M:%S")
                 sr_str = f"{metrics['rollout/sr100']:.3f}" if "rollout/sr100" in metrics else "n/a"
                 spl_str = f"{metrics['rollout/spl100']:.3f}" if "rollout/spl100" in metrics else "n/a"
-                ret_str = f"{metrics['rollout/ret100']:.2f}" if "rollout/ret100" in metrics else "n/a"
-                len_str = f"{metrics['rollout/len100']:.0f}" if "rollout/len100" in metrics else "n/a"
+                ret_str = f"{metrics['rollout/ret100']:+.2f}" if "rollout/ret100" in metrics else "n/a"
+                len_str = f"{metrics['rollout/len100']:.1f}" if "rollout/len100" in metrics else "n/a"
                 print(
-                    f"[upd {update_num:05d}/{target_update_num:05d} | steps {env_steps:9d} | {sps:6.1f} SPS] "
+                    f"{ts} | [upd {update_num:05d}/{target_update_num:05d} | steps {env_steps:9d} | {sps:6.1f} SPS] "
                     f"pi={metrics['train/policy_loss']:.4f} vf={metrics['train/value_loss']:.4f} "
                     f"ent={metrics['train/entropy']:.3f} kl={metrics['train/approx_kl']:.4f} "
-                    f"ret={ret_str} len={len_str} sr100={sr_str} spl100={spl_str}"
+                    f"ep_rew={ret_str} avg_steps={len_str} max_steps={eff_max_steps} "
+                    f"sr100={sr_str} spl100={spl_str}"
                 )
+                for a_idx, a_name in enumerate(action_names):
+                    cnt_a = int(win_act_counts[a_idx])
+                    mean_r = (win_act_rew_sum[a_idx] / cnt_a) if cnt_a > 0 else 0.0
+                    metrics[f"action/{a_name}/count"] = float(cnt_a)
+                    metrics[f"action/{a_name}/mean_reward"] = float(mean_r)
+                    print(
+                        f"{ts} |   action={a_name:<12s} count={cnt_a:6d} mean_reward={mean_r:+.4f}"
+                    )
+                win_act_counts.fill(0)
+                win_act_rew_sum.fill(0.0)
                 if wb_run is not None:
                     wb_run.log(metrics, step=env_steps)
 
