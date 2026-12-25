@@ -210,13 +210,13 @@ class ImageNavPolicy(nn.Module):
             hidden_state=hidden_state,
             masks=masks,
         )
-        logits = self.actor(gru_out)
+        logits = self.actor(gru_out).float()
         if action_masks is not None:
             logits = logits.masked_fill(
                 ~action_masks.to(dtype=torch.bool, device=logits.device),
                 -1e9,
             )
-        values = self.critic(gru_out).squeeze(-1)
+        values = self.critic(gru_out).squeeze(-1).float()
         return logits, values, next_hidden
 
     @torch.no_grad()

@@ -67,6 +67,33 @@ class TestStopMaskAndPolicyRatio(unittest.TestCase):
         )
         self.assertTrue(bool((out_20.actions == 3).all()))
 
+    def test_stop_mask_safe_under_cuda_amp_autocast(self) -> None:
+        """Ensure action_masks masking does not overflow float16 under torch.amp.autocast."""
+        if not torch.cuda.is_available():
+            self.skipTest("CUDA not available")
+        dev = torch.device("cuda")
+        pol = ImageNavPolicy(self.cfg.model).to(dev)
+        patches = torch.randn(4, 2, 16, 16, 768, device=dev)
+        cls_tok = torch.randn(4, 2, 768, device=dev)
+        goal = torch.nn.functional.normalize(torch.randn(4, 2, 512, device=dev), dim=-1)
+        prev_act = torch.full((4, 2), 4, dtype=torch.long, device=dev)
+        actions = torch.zeros(4, 2, dtype=torch.long, device=dev)
+        h = pol.init_hidden(2, dev)
+        masks = torch.ones(4, 2, device=dev)
+        act_masks = build_action_mask(
+            torch.zeros(4, 2, dtype=torch.long, device=dev),
+            num_actions=4,
+            stop_action_id=3,
+            min_steps_before_stop=20,
+        )
+        with torch.amp.autocast(device_type="cuda", enabled=True):
+            lp, ent, val, _ = pol.evaluate_actions(
+                patches, cls_tok, goal, prev_act, actions, h, masks, action_masks=act_masks
+            )
+        self.assertTrue(torch.isfinite(lp).all())
+        self.assertTrue(torch.isfinite(ent).all())
+        self.assertTrue(torch.isfinite(val).all())
+
     def test_rollout_vs_evaluate_ratio_unity_with_stop_mask(self) -> None:
         """PPO ratio must remain 1.00000 when stop is masked for steps 0..19 and unmasked from step 20."""
         T, N = 24, 2
