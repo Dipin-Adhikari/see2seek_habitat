@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from einops import rearrange
 from omegaconf import DictConfig
 
@@ -56,6 +57,7 @@ class PPOTrainer:
 
         self.base_lr = float(self.ppo_cfg.lr)
         self.lr_schedule = str(self.ppo_cfg.lr_schedule)
+        self.lr_end_factor = float(self.ppo_cfg.get("lr_end_factor", 0.0))
         self.optimizer = torch.optim.Adam(
             trainable_params,
             lr=self.base_lr,
@@ -84,12 +86,17 @@ class PPOTrainer:
         self.stop_action_id = action_names.index("stop") if "stop" in action_names else self.num_actions - 1
         self.min_steps_before_stop = int(cfg.task.task.get("min_steps_before_stop", 0))
 
-        # Curriculum max_steps & exploration bonus decay schedules
+        # Curriculum max_steps, far_dist & exploration bonus decay schedules
         curr_cfg = cfg.task.task.curriculum
         self.curriculum_enabled = bool(curr_cfg.enabled)
         self.curriculum_start_max_steps = int(curr_cfg.start_max_steps)
         self.curriculum_end_max_steps = int(curr_cfg.end_max_steps)
         self.curriculum_ramp_steps = int(curr_cfg.ramp_steps)
+
+        self.far_dist_curriculum_enabled = bool(curr_cfg.get("far_dist_enabled", False))
+        self.curriculum_start_far_dist = float(curr_cfg.get("start_far_dist", cfg.task.episode_generation.far_dist))
+        self.curriculum_end_far_dist = float(curr_cfg.get("end_far_dist", cfg.task.episode_generation.far_dist))
+        self.curriculum_far_dist_ramp_steps = int(curr_cfg.get("far_dist_ramp_steps", 3000000))
 
         rew_cfg = cfg.task.task.reward
         self.exploration_bonus_init = float(rew_cfg.exploration_bonus)
@@ -97,7 +104,7 @@ class PPOTrainer:
         self.exploration_decay_steps = int(rew_cfg.exploration_decay_steps)
 
     def update_schedules(self, vec_env: Any, env_steps: int) -> Dict[str, float]:
-        """Update curriculum max_steps and linearly decayed exploration bonus on all workers."""
+        """Update curriculum max_steps, far_dist, and linearly decayed exploration bonus on all workers."""
         info: Dict[str, float] = {}
 
         if self.curriculum_enabled:
@@ -111,6 +118,16 @@ class PPOTrainer:
             if hasattr(vec_env, "set_max_steps"):
                 vec_env.set_max_steps(eff_max_steps)
             info["schedule/effective_max_steps"] = float(eff_max_steps)
+
+        if self.far_dist_curriculum_enabled:
+            frac = min(1.0, max(0.0, env_steps / float(max(1, self.curriculum_far_dist_ramp_steps))))
+            eff_far_dist = (
+                self.curriculum_start_far_dist
+                + frac * (self.curriculum_end_far_dist - self.curriculum_start_far_dist)
+            )
+            if hasattr(vec_env, "set_far_dist"):
+                vec_env.set_far_dist(eff_far_dist)
+            info["schedule/effective_far_dist"] = float(eff_far_dist)
 
         if self.exploration_bonus_init > 0.0:
             frac = min(1.0, max(0.0, env_steps / float(max(1, self.exploration_decay_steps))))
@@ -149,8 +166,9 @@ class PPOTrainer:
 
     def _update_lr(self, progress_frac: float) -> float:
         if self.lr_schedule == "linear":
-            frac = max(0.0, 1.0 - float(progress_frac))
-            lr = self.base_lr * frac
+            p = min(1.0, max(0.0, float(progress_frac)))
+            factor = 1.0 - p * (1.0 - self.lr_end_factor)
+            lr = self.base_lr * factor
         elif self.lr_schedule == "constant":
             lr = self.base_lr
         else:
@@ -382,7 +400,8 @@ class PPOTrainer:
                     v_loss_clipped = (val_clipped - returns).pow(2)
                     value_loss = 0.5 * torch.max(v_loss_unclipped, v_loss_clipped).mean()
                 else:
-                    value_loss = 0.5 * (values_f - returns).pow(2).mean()
+                    # Standard unclipped MSE matching RoboTHOR PPOTrainer (F.mse_loss)
+                    value_loss = F.mse_loss(values_f, returns)
 
                 entropy_mean = entropy.float().mean()
                 loss = (

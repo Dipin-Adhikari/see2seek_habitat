@@ -31,10 +31,11 @@ class TestStopMaskAndPolicyRatio(unittest.TestCase):
 
     def test_stop_masked_for_first_20_steps_even_with_huge_stop_logit(self) -> None:
         """Even if Stop logit is +1000, Stop must be masked for episode_steps 0..19 and allowed at 20."""
+        actor_out = self.policy.actor[-1] if isinstance(self.policy.actor, torch.nn.Sequential) else self.policy.actor
         with torch.no_grad():
-            self.policy.actor.bias.zero_()
-            self.policy.actor.weight.zero_()
-            self.policy.actor.bias[3] = 1000.0  # force huge preference for stop
+            actor_out.bias.zero_()
+            actor_out.weight.zero_()
+            actor_out.bias[3] = 1000.0  # force huge preference for stop
 
         B = 2
         patches = torch.randn(B, 16, 16, 768)
@@ -201,6 +202,7 @@ class TestHabitatRewardFunction(unittest.TestCase):
         ) as vec_env:
             vec_env.set_max_steps(4)
             vec_env.set_exploration_bonus(0.05)
+            vec_env.set_far_dist(4.5)
             vec_env.reset()
             done_seen = False
             for _ in range(4):
@@ -209,6 +211,33 @@ class TestHabitatRewardFunction(unittest.TestCase):
                     done_seen = True
                     self.assertTrue(infos[0]["timed_out"])
             self.assertTrue(done_seen)
+
+    def test_far_dist_curriculum_and_eval_override(self) -> None:
+        """Verify far_dist curriculum bounds train episodes and is disabled in eval."""
+        cfg = load_config()
+        scene = find_first_scene(cfg.task, "hm3d")
+        if scene is None:
+            self.skipTest("Missing HM3D scene")
+
+        # Train env starts at start_far_dist (3.5m)
+        with HabitatImageNavEnv(cfg.task, scene_path=scene, is_eval=False) as train_env:
+            self.assertAlmostEqual(train_env._effective_far_dist, 3.5, places=5)
+            dists = [float(ep.info["geodesic_distance"]) for ep in train_env._env.episodes]
+            self.assertGreater(len(dists), 0)
+            self.assertLessEqual(max(dists), 3.5 + 1e-4)
+
+            # Raising far_dist by >= resample_delta triggers episode resample on next reset
+            train_env.set_far_dist(8.0)
+            self.assertTrue(train_env._needs_episode_resample)
+            train_env.reset()
+            self.assertFalse(train_env._needs_episode_resample)
+            self.assertAlmostEqual(train_env._sampled_far_dist, 8.0, places=5)
+
+        # Eval env ignores far_dist curriculum and uses full episode_generation.far_dist (10.0m)
+        with HabitatImageNavEnv(cfg.task, scene_path=scene, is_eval=True) as eval_env:
+            self.assertAlmostEqual(eval_env._effective_far_dist, 10.0, places=5)
+            eval_env.set_far_dist(2.0)
+            self.assertAlmostEqual(eval_env._effective_far_dist, 10.0, places=5)
 
 
 if __name__ == "__main__":

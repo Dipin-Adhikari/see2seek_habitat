@@ -52,6 +52,11 @@ task:
     start_max_steps: 150
     end_max_steps: 500
     ramp_steps: 3000000
+    far_dist_enabled: true # Ramp max spawn distance during training (disabled automatically in eval)
+    start_far_dist: 3.5 # Start with nearby goals (1.5m - 3.5m) so early Stop successes happen quickly
+    end_far_dist: 10.0 # Full HM3D difficulty (1.5m - 10.0m)
+    far_dist_ramp_steps: 3000000
+    far_dist_resample_delta: 0.5 # Resample current scene episodes whenever far_dist grows by >= 0.5m
 
 episode_generation:
   near_dist: 1.5

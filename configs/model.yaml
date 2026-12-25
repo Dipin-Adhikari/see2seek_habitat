@@ -30,26 +30,28 @@ clip:
 
 spatial_cnn:
   in_channels: 768
-  activation: "elu"
+  activation: "relu"
+  use_layer_norm: true
   l2_normalize: true
   l2_eps: 1.0e-6
   layers:
     - out_channels: 128
-      kernel_size: 1
-      stride: 1
+      kernel_size: 3
+      stride: 2
       padding: 0
       activation: true
     - out_channels: 32
       kernel_size: 3
-      stride: 2
-      padding: 0
-      activation: false
+      stride: 1
+      padding: 1
+      activation: true
   output_dim: 1568 # 7 x 7 x 32
 
 cls_head:
   in_dim: 768
   out_dim: 64
   activation: "elu"
+  use_layer_norm: true
   l2_normalize: true
   l2_eps: 1.0e-6
 
@@ -57,6 +59,7 @@ goal_head:
   in_dim: 512
   out_dim: 512
   activation: "elu"
+  use_layer_norm: true
   l2_normalize: true
   l2_eps: 1.0e-6
 
@@ -76,5 +79,9 @@ gru:
 
 policy_heads:
   num_actions: 4
+  actor_hidden_dim: 256
+  critic_hidden_dim: 256
+  activation: "elu"
+  use_layer_norm: true
   init_ortho_gain_actor: 0.01
-  init_ortho_gain_critic: 1.0
+  init_ortho_gain_critic: 0.01

@@ -18,10 +18,10 @@ ppo:
     storage_mode: "features" # Option A: ~195 MiB for 4x128 on CPU RAM
     device: "cpu"
   ppo:
-    num_mini_batches: 4
-    seq_chunk_len: 128
+    num_mini_batches: 2
+    seq_chunk_len: 32
     ppo_epochs: 4
-    use_amp: true
+    use_amp: false
   checkpoint:
     dir: "/content/drive/MyDrive/see2seek/checkpoints"
     save_every_updates: 50 # Every ~25.6k steps at 4x128

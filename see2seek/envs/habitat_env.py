@@ -24,11 +24,13 @@ def _sample_episodes_on_sim(
     scene_id: str,
     ep_gen_cfg: DictConfig,
     seed: int,
+    far_dist_override: Optional[float] = None,
 ) -> List[NavigationEpisode]:
     """Sample valid navigable start/goal episodes on a loaded Habitat simulator."""
     rng = np.random.RandomState(seed)
     near_dist = float(ep_gen_cfg.near_dist)
-    far_dist = float(ep_gen_cfg.far_dist)
+    far_dist = float(far_dist_override) if far_dist_override is not None else float(ep_gen_cfg.far_dist)
+    far_dist = max(far_dist, near_dist + 0.5)
     ratio_thresh = float(ep_gen_cfg.geodesic_to_euclid_ratio)
     island_limit = float(ep_gen_cfg.island_radius_limit)
     num_episodes = int(ep_gen_cfg.num_episodes_per_scene)
@@ -179,12 +181,22 @@ class HabitatImageNavEnv(gym.Env):
         self._exploration_bonus = float(rew_cfg.exploration_bonus)
         self._cell_size = float(rew_cfg.exploration_cell_size)
 
-        # Effective max episode steps (curriculum-controlled during training, full max_episode_steps in eval)
+        # Effective max episode steps & far_dist (curriculum-controlled during training, full range in eval)
         curr_cfg = task_cfg.task.curriculum
         if not self.is_eval and bool(curr_cfg.enabled):
             self._effective_max_steps = int(curr_cfg.start_max_steps)
         else:
             self._effective_max_steps = int(task_cfg.task.max_episode_steps)
+
+        if not self.is_eval and bool(curr_cfg.get("far_dist_enabled", False)):
+            self._effective_far_dist = float(curr_cfg.start_far_dist)
+        else:
+            self._effective_far_dist = float(task_cfg.episode_generation.far_dist)
+        self._sampled_far_dist: float = self._effective_far_dist
+        self._far_dist_resample_delta: float = float(curr_cfg.get("far_dist_resample_delta", 0.5))
+        self._needs_episode_resample: bool = False
+        self._resample_counter: int = 0
+        self._using_generated_episodes: bool = episodes_path is None
 
         h = int(task_cfg.simulator.rgb_height)
         w = int(task_cfg.simulator.rgb_width)
@@ -220,10 +232,12 @@ class HabitatImageNavEnv(gym.Env):
                 scene_id=first_scene,
                 ep_gen_cfg=task_cfg.episode_generation,
                 seed=self._seed,
+                far_dist_override=self._effective_far_dist,
             )
             ds = PointNavDatasetV1()
             self._env._dataset = ds
             self._env.episodes = generated
+            self._sampled_far_dist = self._effective_far_dist
 
         self._initial_geodesic_dist: float = 0.0
         self._prev_position: Optional[np.ndarray] = None
@@ -250,6 +264,15 @@ class HabitatImageNavEnv(gym.Env):
     def set_exploration_bonus(self, bonus: float) -> None:
         """Update intrinsic exploration bonus (called by trainer for linear decay)."""
         self._exploration_bonus = float(bonus)
+
+    def set_far_dist(self, far_dist: float) -> None:
+        """Update curriculum max spawn distance (applied immediately on next resample/scene load)."""
+        if self.is_eval:
+            return
+        new_far = float(far_dist)
+        self._effective_far_dist = new_far
+        if self._using_generated_episodes and abs(new_far - self._sampled_far_dist) >= self._far_dist_resample_delta:
+            self._needs_episode_resample = True
 
     @staticmethod
     def _angular_distance(angle_a: float, angle_b: float) -> float:
@@ -311,12 +334,35 @@ class HabitatImageNavEnv(gym.Env):
             scene_id=next_scene,
             ep_gen_cfg=self.task_cfg.episode_generation,
             seed=ep_seed,
+            far_dist_override=self._effective_far_dist,
         )
         self._env.episodes = generated
         self._episodes_run_in_scene = 0
+        self._sampled_far_dist = self._effective_far_dist
+        self._needs_episode_resample = False
+
+    def _resample_current_scene_if_needed(self) -> None:
+        """Regenerate current scene episodes when far_dist curriculum advances past threshold."""
+        if not (self._needs_episode_resample and self._using_generated_episodes and self._scene_paths):
+            return
+        cur_scene = self._scene_paths[self._scene_idx]
+        self._resample_counter += 1
+        ep_seed = self._seed + self._resample_counter * 1009 + self._scene_idx * 31
+        generated = _sample_episodes_on_sim(
+            sim=self._env.sim,
+            scene_id=cur_scene,
+            ep_gen_cfg=self.task_cfg.episode_generation,
+            seed=ep_seed,
+            far_dist_override=self._effective_far_dist,
+        )
+        self._env.episodes = generated
+        self._episodes_run_in_scene = 0
+        self._sampled_far_dist = self._effective_far_dist
+        self._needs_episode_resample = False
 
     def reset(self) -> Dict[str, np.ndarray]:
         self._rotate_scene_if_needed()
+        self._resample_current_scene_if_needed()
         raw_obs = self._env.reset()
         self._episodes_run_in_scene += 1
         metrics = self._env.get_metrics()

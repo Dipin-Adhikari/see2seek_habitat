@@ -176,6 +176,13 @@ class VectorizedImageNavEnv:
             [{"bonus": float(bonus)}] * self.num_envs,
         )
 
+    def set_far_dist(self, far_dist: float) -> None:
+        """Broadcast curriculum max spawn distance to all Habitat workers."""
+        self._vec_env.call(
+            ["set_far_dist"] * self.num_envs,
+            [{"far_dist": float(far_dist)}] * self.num_envs,
+        )
+
     def close(self) -> None:
         self._vec_env.close()
 

@@ -16,9 +16,9 @@ ppo:
     storage_mode: "features"
     device: "cpu"
   ppo:
-    num_mini_batches: 4
-    seq_chunk_len: 128
-    use_amp: true
+    num_mini_batches: 2
+    seq_chunk_len: 32
+    use_amp: false
   wandb:
     enabled: true
     mode: "online"

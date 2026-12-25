@@ -48,7 +48,8 @@ class TestPPOTrainAndCheckpoint(unittest.TestCase):
         # Snapshot frozen backbone weights and trainable weights BEFORE update
         dino_before = next(backbones.dinov2.parameters()).detach().clone()
         clip_before = next(backbones.clip.parameters()).detach().clone()
-        actor_before = policy.actor.weight.detach().clone()
+        actor_out = policy.actor[-1] if isinstance(policy.actor, torch.nn.Sequential) else policy.actor
+        actor_before = actor_out.weight.detach().clone()
         cnn_before = policy.fusion.spatial_cnn.conv[0].weight.detach().clone()
         goal_head_before = policy.fusion.goal_head.linear.weight.detach().clone()
 
@@ -85,7 +86,7 @@ class TestPPOTrainAndCheckpoint(unittest.TestCase):
 
         # Trainable weights MUST have updated
         self.assertFalse(
-            torch.equal(actor_before, policy.actor.weight.detach()),
+            torch.equal(actor_before, actor_out.weight.detach()),
             "Actor weights did not update!",
         )
         self.assertFalse(

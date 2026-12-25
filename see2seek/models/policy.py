@@ -13,7 +13,7 @@ trainable weights.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Optional, Tuple, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import torch
@@ -23,7 +23,7 @@ from omegaconf import DictConfig
 from torch.distributions import Categorical
 
 from see2seek.models.encoders import FrozenCLIPGoalEncoder, FrozenDINOv2Encoder
-from see2seek.models.spatial_cnn import FeatureFusion
+from see2seek.models.spatial_cnn import FeatureFusion, _make_activation
 
 
 def build_action_mask(
@@ -104,25 +104,79 @@ class ImageNavPolicy(nn.Module):
             num_layers=self.num_layers,
             batch_first=False,
         )
-        self.actor = nn.Linear(self.hidden_size, self.num_actions)
-        self.critic = nn.Linear(self.hidden_size, 1)
 
-        self._init_weights(
-            actor_gain=float(model_cfg.policy_heads.init_ortho_gain_actor),
-            critic_gain=float(model_cfg.policy_heads.init_ortho_gain_critic),
+        head_cfg = model_cfg.policy_heads
+        actor_hidden = int(head_cfg.get("actor_hidden_dim", 0))
+        critic_hidden = int(head_cfg.get("critic_hidden_dim", 0))
+        head_act = str(head_cfg.get("activation", "elu"))
+        head_ln = bool(head_cfg.get("use_layer_norm", True))
+
+        self.actor = self._build_head(
+            in_dim=self.hidden_size,
+            hidden_dim=actor_hidden,
+            out_dim=self.num_actions,
+            activation=head_act,
+            use_layer_norm=head_ln,
+        )
+        self.critic = self._build_head(
+            in_dim=self.hidden_size,
+            hidden_dim=critic_hidden,
+            out_dim=1,
+            activation=head_act,
+            use_layer_norm=head_ln,
         )
 
+        self._init_weights(
+            actor_gain=float(head_cfg.init_ortho_gain_actor),
+            critic_gain=float(head_cfg.init_ortho_gain_critic),
+        )
+
+    @staticmethod
+    def _build_head(
+        in_dim: int,
+        hidden_dim: int,
+        out_dim: int,
+        activation: str,
+        use_layer_norm: bool,
+    ) -> nn.Module:
+        if hidden_dim <= 0:
+            return nn.Linear(in_dim, out_dim)
+        layers: List[nn.Module] = [nn.Linear(in_dim, hidden_dim)]
+        if use_layer_norm:
+            layers.append(nn.LayerNorm(hidden_dim))
+        layers.append(_make_activation(activation))
+        layers.append(nn.Linear(hidden_dim, out_dim))
+        return nn.Sequential(*layers)
+
     def _init_weights(self, actor_gain: float, critic_gain: float) -> None:
+        # Orthogonal init matching RoboTHOR GRUActorCritic._init_weights
         for name, param in self.gru.named_parameters():
             if "weight" in name:
                 nn.init.orthogonal_(param)
             elif "bias" in name:
                 nn.init.zeros_(param)
 
-        nn.init.orthogonal_(self.actor.weight, gain=actor_gain)
-        nn.init.zeros_(self.actor.bias)
-        nn.init.orthogonal_(self.critic.weight, gain=critic_gain)
-        nn.init.zeros_(self.critic.bias)
+        for m in self.actor.modules():
+            if isinstance(m, nn.Linear):
+                nn.init.orthogonal_(m.weight, gain=actor_gain)
+                nn.init.zeros_(m.bias)
+
+        for m in self.critic.modules():
+            if isinstance(m, nn.Linear):
+                nn.init.orthogonal_(m.weight, gain=critic_gain)
+                nn.init.zeros_(m.bias)
+
+        for m in self.fusion.spatial_cnn.modules():
+            if isinstance(m, nn.Conv2d):
+                nn.init.orthogonal_(m.weight)
+                if m.bias is not None:
+                    nn.init.zeros_(m.bias)
+
+        for branch in (self.fusion.cls_head, self.fusion.goal_head):
+            for m in branch.modules():
+                if isinstance(m, nn.Linear):
+                    nn.init.orthogonal_(m.weight)
+                    nn.init.zeros_(m.bias)
 
     def init_hidden(self, batch_size: int, device: torch.device) -> torch.Tensor:
         """Create a zero initial GRU hidden state ``(num_layers, batch_size, hidden_size)``."""

@@ -35,6 +35,7 @@ class SpatialCNN(nn.Module):
 
     def __init__(self, spatial_cfg: DictConfig, grid_size: int) -> None:
         super().__init__()
+        self.use_layer_norm = bool(spatial_cfg.get("use_layer_norm", False))
         self.l2_normalize = bool(spatial_cfg.l2_normalize)
         self.l2_eps = float(spatial_cfg.l2_eps)
         self.expected_output_dim = int(spatial_cfg.output_dim)
@@ -62,6 +63,9 @@ class SpatialCNN(nn.Module):
                 f"SpatialCNN computed output_dim={self.output_dim}, "
                 f"but config expects output_dim={self.expected_output_dim}."
             )
+        self.norm: nn.Module = (
+            nn.LayerNorm(self.output_dim) if self.use_layer_norm else nn.Identity()
+        )
 
     def forward(self, patch_tokens: torch.Tensor) -> torch.Tensor:
         """Accepts ``(B, H, W, C)`` (or ``(B, C, H, W)``) and returns ``(B, 1568)``."""
@@ -73,50 +77,59 @@ class SpatialCNN(nn.Module):
         x = x.to(dtype=self.conv[0].weight.dtype)
         x = self.conv(x)
         x = x.flatten(start_dim=1)
+        x = self.norm(x)
         if self.l2_normalize:
             x = F.normalize(x, p=2, dim=-1, eps=self.l2_eps)
         return x
 
 
 class CLSHead(nn.Module):
-    """Trainable Linear + activation + L2 normalization head for DINOv2 CLS token."""
+    """Trainable Linear -> (optional LayerNorm) -> activation -> L2 norm head for DINOv2 CLS token."""
 
     def __init__(self, cls_cfg: DictConfig) -> None:
         super().__init__()
         self.in_dim = int(cls_cfg.in_dim)
         self.output_dim = int(cls_cfg.out_dim)
+        self.use_layer_norm = bool(cls_cfg.get("use_layer_norm", False))
         self.l2_normalize = bool(cls_cfg.l2_normalize)
         self.l2_eps = float(cls_cfg.l2_eps)
         self.linear = nn.Linear(self.in_dim, self.output_dim)
+        self.norm: nn.Module = (
+            nn.LayerNorm(self.output_dim) if self.use_layer_norm else nn.Identity()
+        )
         self.act = _make_activation(str(cls_cfg.activation))
 
     def forward(self, cls_token: torch.Tensor) -> torch.Tensor:
         x = cls_token.to(dtype=self.linear.weight.dtype)
         if x.ndim == 3 and x.shape[1] == 1:
             x = x.squeeze(1)
-        x = self.act(self.linear(x))
+        x = self.act(self.norm(self.linear(x)))
         if self.l2_normalize:
             x = F.normalize(x, p=2, dim=-1, eps=self.l2_eps)
         return x
 
 
 class GoalHead(nn.Module):
-    """Trainable Linear(512 -> 512) + activation + L2 normalization head for CLIP goal embedding."""
+    """Trainable Linear -> (optional LayerNorm) -> activation -> L2 norm head for CLIP goal embedding."""
 
     def __init__(self, goal_cfg: DictConfig) -> None:
         super().__init__()
         self.in_dim = int(goal_cfg.in_dim)
         self.output_dim = int(goal_cfg.out_dim)
+        self.use_layer_norm = bool(goal_cfg.get("use_layer_norm", False))
         self.l2_normalize = bool(goal_cfg.l2_normalize)
         self.l2_eps = float(goal_cfg.l2_eps)
         self.linear = nn.Linear(self.in_dim, self.output_dim)
+        self.norm: nn.Module = (
+            nn.LayerNorm(self.output_dim) if self.use_layer_norm else nn.Identity()
+        )
         self.act = _make_activation(str(goal_cfg.activation))
 
     def forward(self, clip_goal: torch.Tensor) -> torch.Tensor:
         x = clip_goal.to(dtype=self.linear.weight.dtype)
         if x.ndim == 3 and x.shape[1] == 1:
             x = x.squeeze(1)
-        x = self.act(self.linear(x))
+        x = self.act(self.norm(self.linear(x)))
         if self.l2_normalize:
             x = F.normalize(x, p=2, dim=-1, eps=self.l2_eps)
         return x

@@ -235,6 +235,12 @@ def main() -> int:
                     int(cfg.task.task.max_episode_steps),
                 )
             )
+            eff_far_dist = float(
+                schedule_stats.get(
+                    "schedule/effective_far_dist",
+                    float(cfg.task.episode_generation.far_dist),
+                )
+            )
             metrics: Dict[str, float] = {
                 **schedule_stats,
                 **rollout_stats,
@@ -262,7 +268,7 @@ def main() -> int:
                     f"{ts} | [upd {update_num:05d}/{target_update_num:05d} | steps {env_steps:9d} | {sps:6.1f} SPS] "
                     f"pi={metrics['train/policy_loss']:.4f} vf={metrics['train/value_loss']:.4f} "
                     f"ent={metrics['train/entropy']:.3f} kl={metrics['train/approx_kl']:.4f} "
-                    f"ep_rew={ret_str} avg_steps={len_str} max_steps={eff_max_steps} "
+                    f"ep_rew={ret_str} avg_steps={len_str} max_steps={eff_max_steps} far={eff_far_dist:.1f}m "
                     f"sr100={sr_str} spl100={spl_str}"
                 )
                 for a_idx, a_name in enumerate(action_names):

@@ -16,17 +16,18 @@ ppo:
   gae_lambda: 0.95
   clip_param: 0.2
   ppo_epochs: 4
-  num_mini_batches: 4
-  seq_chunk_len: 128 # Must divide num_steps
+  num_mini_batches: 2
+  seq_chunk_len: 32 # Must divide num_steps (matches RoboTHOR chunk_len=32)
   lr: 2.5e-4
   lr_schedule: "linear" # "linear" or "constant"
+  lr_end_factor: 0.1 # Decay linearly from 1.0 -> 0.1 (matches RoboTHOR LinearLR)
   adam_eps: 1.0e-5
   max_grad_norm: 0.5
   value_loss_coef: 0.5
   entropy_coef: 0.05
-  use_clipped_value_loss: true
+  use_clipped_value_loss: false # Unclipped MSE matching RoboTHOR F.mse_loss
   normalize_advantage: true
-  use_amp: true
+  use_amp: false # Full fp32 PPO updates matching RoboTHOR (frozen encoders remain fp16)
 
 checkpoint:
   dir: "checkpoints"
