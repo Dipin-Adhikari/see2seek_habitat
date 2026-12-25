@@ -1,0 +1,80 @@
+# Model architecture configuration for See2Seek ImageNav agent.
+# All dimensions and encoder parameters live here (no hardcoded hyperparameters).
+
+device: "auto" # "auto", "cuda", or "cpu"
+
+dinov2:
+  loader: "torch_hub" # "torch_hub" (uses cached ~/.cache/torch/hub) or "timm"
+  model_name: "dinov2_vitb14"
+  repo: "facebookresearch/dinov2"
+  timm_name: "vit_base_patch14_dinov2.lvd142m"
+  input_size: 224
+  patch_size: 14
+  grid_size: 16
+  embed_dim: 768
+  mean: [0.485, 0.456, 0.406]
+  std: [0.229, 0.224, 0.225]
+  dtype: "float16" # "float16" or "float32" (for frozen encoder inference)
+  local_files_only: true
+
+clip:
+  model_name: "ViT-B-32" # open_clip model architecture ("ViT-B-32" or "ViT-B-16")
+  pretrained: "openai" # open_clip pretrained tag or local checkpoint path
+  input_size: 224
+  embed_dim: 512
+  mean: [0.48145466, 0.4578275, 0.40821073]
+  std: [0.26862954, 0.26130258, 0.27577711]
+  dtype: "float16"
+  l2_normalize: true
+  l2_eps: 1.0e-6
+
+spatial_cnn:
+  in_channels: 768
+  activation: "elu"
+  l2_normalize: true
+  l2_eps: 1.0e-6
+  layers:
+    - out_channels: 128
+      kernel_size: 1
+      stride: 1
+      padding: 0
+      activation: true
+    - out_channels: 32
+      kernel_size: 3
+      stride: 2
+      padding: 0
+      activation: false
+  output_dim: 1568 # 7 x 7 x 32
+
+cls_head:
+  in_dim: 768
+  out_dim: 64
+  activation: "elu"
+  l2_normalize: true
+  l2_eps: 1.0e-6
+
+goal_head:
+  in_dim: 512
+  out_dim: 512
+  activation: "elu"
+  l2_normalize: true
+  l2_eps: 1.0e-6
+
+action_embedding:
+  num_actions: 4
+  no_action_id: 4
+  num_embeddings: 5 # 4 actions + 1 no_action token for episode start
+  embed_dim: 32
+
+fusion:
+  output_dim: 2176 # 1568 + 64 + 512 + 32
+
+gru:
+  input_size: 2176
+  hidden_size: 512
+  num_layers: 2
+
+policy_heads:
+  num_actions: 4
+  init_ortho_gain_actor: 0.01
+  init_ortho_gain_critic: 1.0

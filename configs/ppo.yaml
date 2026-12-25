@@ -1,0 +1,48 @@
+# PPO + GAE training, rollout buffer, checkpointing, and logging configuration.
+
+seed: 42
+total_env_steps: 50000000
+num_envs: 16
+num_steps: 128
+
+buffer:
+  storage_mode: "features" # "features" (Option A: fp16 DINOv2+CLIP) or "images" (Option B: uint8 RGB+goal)
+  feature_dtype: "float16"
+  deduplicate_goals: true # Used when storage_mode == "images"
+  device: "cpu" # "cpu" (pinned RAM) or "cuda"
+
+ppo:
+  gamma: 0.99
+  gae_lambda: 0.95
+  clip_param: 0.2
+  ppo_epochs: 4
+  num_mini_batches: 4
+  seq_chunk_len: 128 # Must divide num_steps
+  lr: 2.5e-4
+  lr_schedule: "linear" # "linear" or "constant"
+  adam_eps: 1.0e-5
+  max_grad_norm: 0.5
+  value_loss_coef: 0.5
+  entropy_coef: 0.01
+  use_clipped_value_loss: true
+  normalize_advantage: true
+  use_amp: true
+
+checkpoint:
+  dir: "checkpoints"
+  save_every_updates: 50
+  keep_last_k: 5
+  resume_path: null
+
+eval:
+  eval_every_updates: 100
+  num_episodes_per_dataset: 100
+  deterministic: true
+
+wandb:
+  enabled: true
+  project: "see2seek-imagenav"
+  entity: null
+  run_name: null
+  mode: "online" # "online", "offline", or "disabled"
+  log_every_updates: 1

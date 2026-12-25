@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""Train the See2Seek PPO ImageNav agent on Habitat vectorized environments."""
+
+from __future__ import annotations
+
+import argparse
+import random
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+import numpy as np
+import torch
+from omegaconf import OmegaConf
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from see2seek.config import load_config
+from see2seek.data.episodes import check_dataset_availability
+from see2seek.envs.vec_env import VectorizedImageNavEnv
+from see2seek.models import FrozenBackbones, ImageNavPolicy, resolve_device
+from see2seek.rl.buffer import RolloutBuffer
+from see2seek.rl.checkpoint import load_checkpoint, save_checkpoint
+from see2seek.rl.evaluator import evaluate_all_datasets
+from see2seek.rl.ppo import PPOTrainer
+
+
+def _set_seeds(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def _init_wandb(cfg) -> Optional[Any]:
+    wb_cfg = cfg.ppo.wandb
+    if not bool(wb_cfg.enabled) or str(wb_cfg.mode) == "disabled":
+        return None
+    try:
+        import wandb
+    except ImportError:
+        print("[WARN] wandb is enabled in config but `wandb` is not installed; continuing without W&B.")
+        return None
+
+    run = wandb.init(
+        project=str(wb_cfg.project),
+        entity=wb_cfg.entity,
+        name=wb_cfg.run_name,
+        mode=str(wb_cfg.mode),
+        config=OmegaConf.to_container(cfg, resolve=True),
+    )
+    return run
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Train See2Seek PPO ImageNav agent")
+    parser.add_argument("--data-root", type=str, default=None, help="Root data directory (<PATH_TO_DATA>)")
+    parser.add_argument("--profile", type=str, default=None, help="YAML profile overlay (e.g. configs/profiles/workstation_4090.yaml)")
+    parser.add_argument("--resume", type=str, default=None, help="Path to checkpoint .pt to resume from")
+    parser.add_argument(
+        "--datasets",
+        nargs="+",
+        default=None,
+        help="Dataset names to train on (default: all configured in task.yaml, i.e., hm3d gibson)",
+    )
+    parser.add_argument(
+        "--require-all-datasets",
+        action="store_true",
+        help="Fail immediately if any requested dataset (e.g. gibson) is missing",
+    )
+    parser.add_argument(
+        "--override",
+        action="append",
+        default=[],
+        help="Config override in dotlist form (e.g. ppo.num_envs=8 ppo.buffer.storage_mode=images)",
+    )
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    cfg = load_config(
+        profile_path=args.profile,
+        overrides=args.override,
+        data_root=args.data_root,
+    )
+
+    seed = int(cfg.ppo.seed)
+    _set_seeds(seed)
+    device = resolve_device(str(cfg.model.device))
+
+    datasets = list(args.datasets) if args.datasets else list(cfg.task.datasets.keys())
+    print("=== Dataset Audit ===")
+    for ds_name in datasets:
+        status = check_dataset_availability(cfg.task, ds_name)
+        print(
+            f"  {ds_name}: scenes={len(status.scene_files)}, "
+            f"train_ep={'yes' if status.has_train_episodes else 'no'}, "
+            f"val_ep={'yes' if status.has_val_episodes else 'no'}"
+        )
+        for miss in status.missing_summary():
+            print(f"    [MISSING] {miss}")
+
+    num_envs = int(cfg.ppo.num_envs)
+    num_steps = int(cfg.ppo.num_steps)
+    total_env_steps = int(cfg.ppo.total_env_steps)
+    steps_per_update = num_envs * num_steps
+    total_updates = max(1, total_env_steps // steps_per_update)
+
+    print(f"\n=== Initializing Models & Trainer (device={device}) ===")
+    backbones = FrozenBackbones(cfg.model, device=device)
+    policy = ImageNavPolicy(cfg.model).to(device)
+    trainer = PPOTrainer(policy=policy, backbones=backbones, cfg=cfg, device=device)
+
+    param_summary = policy.summary_dict()
+    print(f"Trainable parameters: {param_summary}")
+
+    buffer = RolloutBuffer(
+        num_steps=num_steps,
+        num_envs=num_envs,
+        model_cfg=cfg.model,
+        task_cfg=cfg.task,
+        buffer_cfg=cfg.ppo.buffer,
+    )
+    mem = buffer.memory_bytes()
+    print(
+        f"RolloutBuffer mode='{buffer.storage_mode}' ({num_envs}x{num_steps}={steps_per_update} steps) "
+        f"allocated {mem['total_bytes'] / (1024 ** 2):.2f} MiB on {buffer.device}"
+    )
+
+    # Resume checkpoint if requested
+    update_num = 0
+    env_steps = 0
+    resume_path = args.resume or cfg.ppo.checkpoint.resume_path
+    if resume_path:
+        meta = load_checkpoint(
+            path=resume_path,
+            policy=policy,
+            optimizer=trainer.optimizer,
+            scaler=trainer.scaler,
+            map_location=device,
+        )
+        update_num = meta["update_idx"]
+        env_steps = meta["env_steps"]
+        print(f"Resumed from {resume_path} at update={update_num}, env_steps={env_steps}")
+
+    # Compute remaining updates from env_steps so resuming with a different num_envs works seamlessly
+    remaining_steps = max(0, total_env_steps - env_steps)
+    remaining_updates = (remaining_steps + steps_per_update - 1) // steps_per_update
+    target_update_num = update_num + remaining_updates
+
+    wb_run = _init_wandb(cfg)
+    ckpt_dir = Path(str(cfg.ppo.checkpoint.dir))
+    save_every = int(cfg.ppo.checkpoint.save_every_updates)
+    keep_last_k = int(cfg.ppo.checkpoint.keep_last_k)
+    eval_every = int(cfg.ppo.eval.eval_every_updates)
+    log_every = int(cfg.ppo.wandb.log_every_updates)
+    best_val_spl = -1.0
+
+    print(f"\n=== Launching Vectorized Training Envs (num_envs={num_envs}) ===")
+    with VectorizedImageNavEnv(
+        task_cfg=cfg.task,
+        num_envs=num_envs,
+        split="train",
+        datasets=datasets,
+        seed=seed,
+        auto_reset_done=True,
+        require_all_datasets=args.require_all_datasets,
+    ) as vec_env:
+        for w in vec_env.warnings:
+            print(f"[WARN] {w}")
+
+        state = trainer.init_rollout_state(vec_env)
+        train_start = time.perf_counter()
+
+        for local_upd in range(remaining_updates):
+            schedule_stats = trainer.update_schedules(vec_env, env_steps=env_steps)
+
+            t_roll = time.perf_counter()
+            rollout_stats = trainer.collect_rollout(vec_env, buffer, state)
+            roll_dt = time.perf_counter() - t_roll
+
+            t_upd = time.perf_counter()
+            progress_frac = env_steps / float(max(1, total_env_steps))
+            train_stats = trainer.update(
+                buffer,
+                update_idx=update_num,
+                total_updates=target_update_num,
+                progress_frac=progress_frac,
+            )
+            upd_dt = time.perf_counter() - t_upd
+
+            env_steps += steps_per_update
+            update_num += 1
+            sps = steps_per_update / max(roll_dt + upd_dt, 1e-6)
+            is_last_update = (local_upd + 1 == remaining_updates)
+
+            metrics: Dict[str, float] = {
+                **schedule_stats,
+                **rollout_stats,
+                **train_stats,
+                "perf/sps": sps,
+                "perf/rollout_sec": roll_dt,
+                "perf/update_sec": upd_dt,
+                "perf/elapsed_sec": time.perf_counter() - train_start,
+                "progress/env_steps": float(env_steps),
+                "progress/update": float(update_num),
+            }
+
+            if update_num % log_every == 0 or is_last_update:
+                succ_str = f"{metrics['rollout/success']:.3f}" if "rollout/success" in metrics else "n/a"
+                spl_str = f"{metrics['rollout/spl']:.3f}" if "rollout/spl" in metrics else "n/a"
+                print(
+                    f"[upd {update_num:05d}/{target_update_num:05d} | steps {env_steps:9d} | {sps:6.1f} SPS] "
+                    f"pi={metrics['train/policy_loss']:.4f} vf={metrics['train/value_loss']:.4f} "
+                    f"ent={metrics['train/entropy']:.3f} kl={metrics['train/approx_kl']:.4f} "
+                    f"succ={succ_str} spl={spl_str}"
+                )
+                if wb_run is not None:
+                    wb_run.log(metrics, step=env_steps)
+
+            if eval_every > 0 and (update_num % eval_every == 0 or is_last_update):
+                eval_results, eval_missing = evaluate_all_datasets(
+                    policy=policy,
+                    backbones=backbones,
+                    cfg=cfg,
+                    device=device,
+                    datasets=datasets,
+                    split="val",
+                )
+                if eval_missing:
+                    print(f"[EVAL] Missing val datasets: {eval_missing}")
+                val_spls = []
+                eval_log: Dict[str, float] = {}
+                for ds_name, res in eval_results.items():
+                    val_spls.append(res["habitat_spl"])
+                    eval_log[f"eval/{ds_name}/success"] = res["habitat_success"]
+                    eval_log[f"eval/{ds_name}/spl"] = res["habitat_spl"]
+                    eval_log[f"eval/{ds_name}/custom_spl"] = res["custom_spl"]
+                    eval_log[f"eval/{ds_name}/max_spl_diff"] = res["max_spl_diff"]
+                    print(
+                        f"  [EVAL {ds_name}] eps={int(res['num_episodes'])} "
+                        f"succ={res['habitat_success']:.3f} (custom={res['custom_success']:.3f}) "
+                        f"spl={res['habitat_spl']:.3f} (custom={res['custom_spl']:.3f}, "
+                        f"max_diff={res['max_spl_diff']:.2e})"
+                    )
+                if wb_run is not None and eval_log:
+                    wb_run.log(eval_log, step=env_steps)
+
+                mean_val_spl = float(np.mean(val_spls)) if val_spls else -1.0
+                if mean_val_spl > best_val_spl:
+                    best_val_spl = mean_val_spl
+                    save_checkpoint(
+                        checkpoint_dir=ckpt_dir,
+                        policy=policy,
+                        optimizer=trainer.optimizer,
+                        scaler=trainer.scaler,
+                        env_steps=env_steps,
+                        update_idx=update_num,
+                        cfg=cfg,
+                        keep_last_k=keep_last_k,
+                        extra={"best_val_spl": best_val_spl},
+                        is_best=True,
+                    )
+
+            if save_every > 0 and (update_num % save_every == 0 or is_last_update):
+                saved = save_checkpoint(
+                    checkpoint_dir=ckpt_dir,
+                    policy=policy,
+                    optimizer=trainer.optimizer,
+                    scaler=trainer.scaler,
+                    env_steps=env_steps,
+                    update_idx=update_num,
+                    cfg=cfg,
+                    keep_last_k=keep_last_k,
+                )
+                print(f"  [CKPT] Saved trainable weights -> {saved}")
+
+    if wb_run is not None:
+        wb_run.finish()
+    print("\nTraining finished cleanly.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

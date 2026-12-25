@@ -1,0 +1,79 @@
+# Habitat ImageNav task, simulator, and dataset configuration.
+
+seed: 42
+data_root: "data" # Overridable via SEE2SEEK_DATA_ROOT or CLI flag
+
+simulator:
+  rgb_width: 224
+  rgb_height: 224
+  rgb_hfov: 90
+  sensor_height: 1.25
+  agent_height: 1.5
+  agent_radius: 0.1
+  forward_step_size: 0.25
+  turn_angle: 30
+  gpu_device_id: 0
+  create_renderer: false
+  requires_textures: true
+  step_physics: false
+  allow_sliding: true
+
+task:
+  max_episode_steps: 500
+  min_steps_before_stop: 20 # Mask Stop action for the first 20 steps of each episode
+  mask_stop_in_eval: false # Set true to also mask Stop during evaluation
+  success_distance: 1.0
+  end_on_success: true
+  # Canonical action order across policy, envs, and evaluation:
+  actions:
+    - move_forward
+    - turn_left
+    - turn_right
+    - stop
+  reward:
+    success_reward: 10.0
+    angle_success_reward: 5.0 # Bonus for stopping within 1m AND facing goal heading (±25 deg)
+    angle_success_threshold: 25.0 # Degrees — max heading diff from goal for angle bonus
+    failed_stop_penalty: -0.5 # Max penalty for calling Stop far from goal (shaped)
+    shaped_stop: true # If true, failed_stop_penalty scales with distance beyond success_distance
+    shaped_stop_norm_dist: 4.0 # Denominator (metres) for shaped stop ratio
+    timeout_penalty: -2.0 # Terminal penalty when episode times out (effective max_steps)
+    slack_reward: -0.005 # Per-step cost on non-stop steps
+    geodesic_reward_scale: 1.5 # Scale on geodesic distance delta
+    geodesic_reward_clip: 1.0 # Per-step clip [-clip, +clip] on geodesic shaping
+    angle_reward_scale: 1.0 # Scale on angle-to-goal delta (only active within success_distance)
+    collision_penalty: -0.01 # Penalty when move_forward collides (no rotation penalty)
+    exploration_bonus: 0.10 # Intrinsic reward for visiting a new XZ grid cell
+    exploration_bonus_floor: 0.015 # Minimum exploration bonus after linear decay
+    exploration_cell_size: 0.5 # Grid cell size in metres
+    exploration_decay_steps: 10000000 # Env steps to linearly decay exploration bonus to floor
+  curriculum:
+    enabled: true # Ramp effective max_steps during training (disabled automatically in eval)
+    start_max_steps: 150
+    end_max_steps: 500
+    ramp_steps: 3000000
+
+episode_generation:
+  near_dist: 1.5
+  far_dist: 10.0
+  geodesic_to_euclid_ratio: 1.1
+  island_radius_limit: 1.5
+  num_episodes_per_scene: 200
+  max_sampling_attempts: 2000
+
+datasets:
+  hm3d:
+    scenes_dir: "scene_datasets/hm3d"
+    train_episodes: "datasets/imagenav/hm3d/v0.2/train/train.json.gz"
+    val_episodes: "datasets/imagenav/hm3d/v0.2/val/val.json.gz"
+    smoke_scene_glob: "scene_datasets/hm3d/**/*.glb"
+  gibson:
+    scenes_dir: "scene_datasets/gibson"
+    train_episodes: "datasets/imagenav/gibson/v1/train/train.json.gz"
+    val_episodes: "datasets/imagenav/gibson/v1/val/val.json.gz"
+    smoke_scene_glob: "scene_datasets/gibson/**/*.glb"
+
+smoke_test:
+  num_steps: 200
+  datasets: ["hm3d", "gibson"]
+  seed: 42

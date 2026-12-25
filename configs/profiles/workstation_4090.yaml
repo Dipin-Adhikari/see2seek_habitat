@@ -1,0 +1,24 @@
+# Headless RTX 4090 (24 GB VRAM) training profile.
+
+model:
+  device: "cuda"
+  dinov2:
+    loader: "timm" # Match Colab checkpoint loader for bit-exact frozen DINOv2 features
+    dtype: "float16"
+    local_files_only: false
+  clip:
+    dtype: "float16"
+
+ppo:
+  num_envs: 16
+  num_steps: 128
+  buffer:
+    storage_mode: "features"
+    device: "cpu"
+  ppo:
+    num_mini_batches: 4
+    seq_chunk_len: 128
+    use_amp: true
+  wandb:
+    enabled: true
+    mode: "online"

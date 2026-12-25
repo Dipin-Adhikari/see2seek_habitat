@@ -1,0 +1,24 @@
+# Datasets & checkpoints (keep on Google Drive / local drive, never commit to git)
+data/
+checkpoints/
+*.pt
+*.pth
+*.ckpt
+*.tar
+*.tar.gz
+*.glb
+*.navmesh
+
+# Logs & experiment tracking
+wandb/
+*.log
+
+# Python caches & editors
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+.vscode/
+.DS_Store

@@ -1,0 +1,23 @@
+# Low-VRAM profile for laptop debugging (NVIDIA MX330 2 GB VRAM).
+
+model:
+  device: "auto"
+  dinov2:
+    dtype: "float16"
+  clip:
+    dtype: "float16"
+
+ppo:
+  num_envs: 1
+  num_steps: 64
+  total_env_steps: 1024
+  buffer:
+    storage_mode: "features"
+    device: "cpu"
+  ppo:
+    num_mini_batches: 1
+    seq_chunk_len: 64
+    ppo_epochs: 2
+  wandb:
+    enabled: false
+    mode: "disabled"
