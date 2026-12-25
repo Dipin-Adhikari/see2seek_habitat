@@ -130,6 +130,47 @@ class TestPPOTrainAndCheckpoint(unittest.TestCase):
     def test_ppo_option_b_images_and_checkpoint(self) -> None:
         self._run_short_ppo_loop("images")
 
+    def test_milestone_checkpoints_preserved_while_rolling_pruned(self) -> None:
+        """Verify permanent 500k milestone checkpoints survive keep_last_k rolling pruning."""
+        cfg = load_config()
+        policy = ImageNavPolicy(cfg.model)
+        opt = torch.optim.Adam(policy.parameters(), lr=1e-4)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            milestone_every = 500_000
+            prev_steps = 0
+            # Simulate 10 rolling saves across 100k .. 1.0M steps
+            for upd in range(1, 11):
+                steps = upd * 100_000
+                crossed = (steps // milestone_every) > (prev_steps // milestone_every)
+                m_tag = f"{(steps // milestone_every) * (milestone_every // 1000)}k" if crossed else None
+                save_checkpoint(
+                    checkpoint_dir=tmp,
+                    policy=policy,
+                    optimizer=opt,
+                    env_steps=steps,
+                    update_idx=upd,
+                    cfg=cfg,
+                    keep_last_k=5,
+                    is_best=(upd == 3),
+                    milestone_tag=m_tag,
+                    save_rolling=True,
+                )
+                prev_steps = steps
+
+            rolling = sorted(p.name for p in tmp.glob("ckpt_update_*.pt"))
+            milestones = sorted(p.name for p in tmp.glob("milestone_*.pt"))
+            self.assertEqual(len(rolling), 5)
+            self.assertEqual(rolling[0], "ckpt_update_000006_steps_600000.pt")
+            self.assertEqual(rolling[-1], "ckpt_update_000010_steps_1000000.pt")
+            self.assertEqual(
+                milestones,
+                ["milestone_1000k_steps_1000000.pt", "milestone_500k_steps_500000.pt"],
+            )
+            self.assertTrue((tmp / "latest.pt").is_file())
+            self.assertTrue((tmp / "best.pt").is_file())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

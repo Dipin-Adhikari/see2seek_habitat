@@ -161,6 +161,7 @@ def main() -> int:
     ckpt_dir = Path(str(cfg.ppo.checkpoint.dir))
     save_every = int(cfg.ppo.checkpoint.save_every_updates)
     keep_last_k = int(cfg.ppo.checkpoint.keep_last_k)
+    milestone_every_steps = int(cfg.ppo.checkpoint.get("milestone_every_steps", 0))
     eval_every = int(cfg.ppo.eval.eval_every_updates)
     log_every = int(cfg.ppo.wandb.log_every_updates)
     best_val_spl = -1.0
@@ -222,6 +223,7 @@ def main() -> int:
             )
             upd_dt = time.perf_counter() - t_upd
 
+            prev_env_steps = env_steps
             env_steps += steps_per_update
             update_num += 1
             sps = steps_per_update / max(roll_dt + upd_dt, 1e-6)
@@ -318,9 +320,24 @@ def main() -> int:
                         keep_last_k=keep_last_k,
                         extra={"best_val_spl": best_val_spl},
                         is_best=True,
+                        save_rolling=False,
                     )
 
-            if save_every > 0 and (update_num % save_every == 0 or is_last_update):
+            crossed_milestone = (
+                milestone_every_steps > 0
+                and (env_steps // milestone_every_steps) > (prev_env_steps // milestone_every_steps)
+            )
+            milestone_tag = None
+            if crossed_milestone:
+                m_steps = (env_steps // milestone_every_steps) * milestone_every_steps
+                milestone_tag = (
+                    f"{m_steps // 1000}k" if m_steps % 1000 == 0 else str(m_steps)
+                )
+
+            do_rolling_save = save_every > 0 and (
+                update_num % save_every == 0 or is_last_update
+            )
+            if do_rolling_save or crossed_milestone:
                 saved = save_checkpoint(
                     checkpoint_dir=ckpt_dir,
                     policy=policy,
@@ -330,8 +347,11 @@ def main() -> int:
                     update_idx=update_num,
                     cfg=cfg,
                     keep_last_k=keep_last_k,
+                    milestone_tag=milestone_tag,
+                    save_rolling=do_rolling_save,
                 )
-                print(f"  [CKPT] Saved trainable weights -> {saved}")
+                label = "MILESTONE CKPT" if crossed_milestone else "CKPT"
+                print(f"  [{label}] Saved trainable weights -> {saved}")
 
     if wb_run is not None:
         wb_run.finish()

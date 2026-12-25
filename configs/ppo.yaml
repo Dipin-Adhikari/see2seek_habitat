@@ -32,6 +32,7 @@ checkpoint:
   dir: "checkpoints"
   save_every_updates: 50
   keep_last_k: 5
+  milestone_every_steps: 500000 # Keep permanent checkpoint every 500k env steps (0 to disable)
   resume_path: null
 
 eval:

@@ -36,8 +36,14 @@ def save_checkpoint(
     keep_last_k: int = 5,
     extra: Optional[Dict[str, Any]] = None,
     is_best: bool = False,
+    milestone_tag: Optional[str] = None,
+    save_rolling: bool = True,
 ) -> Path:
-    """Save ONLY trainable policy weights, optimizer, scaler, and training state."""
+    """Save ONLY trainable policy weights, optimizer, scaler, and training state.
+
+    - Rolling checkpoints ``ckpt_update_XXXXXX_steps_YYYYYY.pt`` are pruned to ``keep_last_k``.
+    - Permanent milestone checkpoints ``milestone_<tag>_steps_YYYYYY.pt`` are NEVER deleted.
+    """
     ckpt_dir = Path(checkpoint_dir)
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
@@ -54,14 +60,24 @@ def save_checkpoint(
         "extra": extra or {},
     }
 
-    step_path = ckpt_dir / f"ckpt_update_{update_idx:06d}_steps_{env_steps}.pt"
     latest_path = ckpt_dir / "latest.pt"
-    torch.save(payload, step_path)
     torch.save(payload, latest_path)
+    primary_path = latest_path
+
+    if save_rolling:
+        step_path = ckpt_dir / f"ckpt_update_{update_idx:06d}_steps_{env_steps}.pt"
+        torch.save(payload, step_path)
+        primary_path = step_path
+
+    if milestone_tag is not None:
+        milestone_path = ckpt_dir / f"milestone_{milestone_tag}_steps_{env_steps}.pt"
+        torch.save(payload, milestone_path)
+        primary_path = milestone_path
+
     if is_best:
         torch.save(payload, ckpt_dir / "best.pt")
 
-    if keep_last_k > 0:
+    if save_rolling and keep_last_k > 0:
         numbered = sorted(ckpt_dir.glob("ckpt_update_*.pt"))
         for old_path in numbered[:-keep_last_k]:
             try:
@@ -69,7 +85,7 @@ def save_checkpoint(
             except OSError:
                 pass
 
-    return step_path
+    return primary_path
 
 
 def load_checkpoint(
