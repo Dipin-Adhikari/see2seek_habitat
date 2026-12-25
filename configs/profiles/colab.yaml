@@ -30,6 +30,6 @@ ppo:
     eval_every_updates: 50 # Held-out val SR/SPL every ~25.6k steps at 4x128
     num_episodes_per_dataset: 30
   wandb:
-    enabled: false
-    mode: "disabled"
-    log_every_updates: 10 # Print 1 training summary line every ~5.1k steps (not every update)
+    enabled: true
+    mode: "online"
+    log_every_updates: 10 # Print 1 training summary line & log to W&B every ~5.1k steps

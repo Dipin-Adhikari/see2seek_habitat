@@ -55,6 +55,8 @@ def _init_wandb(cfg) -> Optional[Any]:
         mode=str(wb_cfg.mode),
         config=OmegaConf.to_container(cfg, resolve=True),
     )
+    if run is not None and getattr(run, "url", None):
+        print(f"=== W&B Live Dashboard: {run.url} ===")
     return run
 
 
