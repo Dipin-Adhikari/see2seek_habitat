@@ -39,7 +39,7 @@ checkpoint:
 eval:
   eval_every_updates: 100
   num_episodes_per_dataset: 100
-  deterministic: true
+  deterministic: false # Stochastic sampling (dist.sample()) matching RoboTHOR evaluator
 
 wandb:
   enabled: true

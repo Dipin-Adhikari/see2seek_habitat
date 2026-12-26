@@ -25,6 +25,7 @@ def _sample_episodes_on_sim(
     ep_gen_cfg: DictConfig,
     seed: int,
     far_dist_override: Optional[float] = None,
+    num_episodes_override: Optional[int] = None,
 ) -> List[NavigationEpisode]:
     """Sample valid navigable start/goal episodes on a loaded Habitat simulator."""
     rng = np.random.RandomState(seed)
@@ -33,7 +34,11 @@ def _sample_episodes_on_sim(
     far_dist = max(far_dist, near_dist + 0.5)
     ratio_thresh = float(ep_gen_cfg.geodesic_to_euclid_ratio)
     island_limit = float(ep_gen_cfg.island_radius_limit)
-    num_episodes = int(ep_gen_cfg.num_episodes_per_scene)
+    num_episodes = (
+        int(num_episodes_override)
+        if num_episodes_override is not None
+        else int(ep_gen_cfg.num_episodes_per_scene)
+    )
     max_attempts = int(ep_gen_cfg.max_sampling_attempts)
 
     episodes: List[NavigationEpisode] = []
@@ -192,6 +197,16 @@ class HabitatImageNavEnv(gym.Env):
             self._effective_far_dist = float(curr_cfg.start_far_dist)
         else:
             self._effective_far_dist = float(task_cfg.episode_generation.far_dist)
+        self._episodes_per_scene: int = (
+            int(
+                task_cfg.episode_generation.get(
+                    "eval_num_episodes_per_scene",
+                    task_cfg.episode_generation.num_episodes_per_scene,
+                )
+            )
+            if self.is_eval
+            else int(task_cfg.episode_generation.num_episodes_per_scene)
+        )
         self._sampled_far_dist: float = self._effective_far_dist
         self._far_dist_resample_delta: float = float(curr_cfg.get("far_dist_resample_delta", 0.5))
         self._needs_episode_resample: bool = False
@@ -233,6 +248,7 @@ class HabitatImageNavEnv(gym.Env):
                 ep_gen_cfg=task_cfg.episode_generation,
                 seed=self._seed,
                 far_dist_override=self._effective_far_dist,
+                num_episodes_override=self._episodes_per_scene,
             )
             ds = PointNavDatasetV1()
             self._env._dataset = ds
@@ -335,6 +351,7 @@ class HabitatImageNavEnv(gym.Env):
             ep_gen_cfg=self.task_cfg.episode_generation,
             seed=ep_seed,
             far_dist_override=self._effective_far_dist,
+            num_episodes_override=self._episodes_per_scene,
         )
         self._env.episodes = generated
         self._episodes_run_in_scene = 0
@@ -354,6 +371,7 @@ class HabitatImageNavEnv(gym.Env):
             ep_gen_cfg=self.task_cfg.episode_generation,
             seed=ep_seed,
             far_dist_override=self._effective_far_dist,
+            num_episodes_override=self._episodes_per_scene,
         )
         self._env.episodes = generated
         self._episodes_run_in_scene = 0

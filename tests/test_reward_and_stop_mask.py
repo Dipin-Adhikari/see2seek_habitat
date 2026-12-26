@@ -233,9 +233,10 @@ class TestHabitatRewardFunction(unittest.TestCase):
             self.assertFalse(train_env._needs_episode_resample)
             self.assertAlmostEqual(train_env._sampled_far_dist, 8.0, places=5)
 
-        # Eval env ignores far_dist curriculum and uses full episode_generation.far_dist (10.0m)
+        # Eval env ignores far_dist curriculum and uses eval_num_episodes_per_scene (5)
         with HabitatImageNavEnv(cfg.task, scene_path=scene, is_eval=True) as eval_env:
             self.assertAlmostEqual(eval_env._effective_far_dist, 10.0, places=5)
+            self.assertEqual(eval_env.number_of_episodes, int(cfg.task.episode_generation.eval_num_episodes_per_scene))
             eval_env.set_far_dist(2.0)
             self.assertAlmostEqual(eval_env._effective_far_dist, 10.0, places=5)
 

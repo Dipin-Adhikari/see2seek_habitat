@@ -64,6 +64,7 @@ episode_generation:
   geodesic_to_euclid_ratio: 1.1
   island_radius_limit: 1.5
   num_episodes_per_scene: 200
+  eval_num_episodes_per_scene: 5 # Rotate across many distinct val houses during eval
   max_sampling_attempts: 2000
 
 datasets:
