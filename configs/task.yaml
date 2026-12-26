@@ -46,7 +46,7 @@ task:
     exploration_bonus: 0.10 # Intrinsic reward for visiting a new XZ grid cell
     exploration_bonus_floor: 0.015 # Minimum exploration bonus after linear decay
     exploration_cell_size: 0.5 # Grid cell size in metres
-    exploration_decay_steps: 10000000 # Env steps to linearly decay exploration bonus to floor
+    exploration_decay_steps: 3000000 # Env steps to linearly decay exploration bonus to floor
   curriculum:
     enabled: true # Ramp effective max_steps during training (disabled automatically in eval)
     start_max_steps: 150
